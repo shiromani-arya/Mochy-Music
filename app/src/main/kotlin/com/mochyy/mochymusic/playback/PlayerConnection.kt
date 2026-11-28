@@ -641,6 +641,8 @@ class PlayerConnection(
         }
     }
 
+    fun clearQueue() = service.clearQueue()
+
     /** Removes songs from the queue. The one playing is never removed. */
     fun removeQueueItems(uids: Collection<Int>) {
         if (uids.isEmpty()) return

@@ -370,6 +370,7 @@ fun QueueScreen(
                     is QueueRow.Header -> QueueSectionHeader(
                         section = row.section,
                         queueTitle = queueTitle,
+                        onClearQueue = playerConnection::clearQueue,
                         onClearHistory = {
                             playerConnection.removeQueueItems(
                                 rows.mapNotNull { (it as? QueueRow.Song)?.takeIf { song -> song.section == QueueSection.HISTORY }?.item?.uid }
@@ -565,6 +566,7 @@ private fun precedingUid(rows: List<QueueRow>, index: Int, currentUid: Int?): In
 private fun QueueSectionHeader(
     section: QueueSection,
     queueTitle: String?,
+    onClearQueue: () -> Unit,
     onClearHistory: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -608,16 +610,20 @@ private fun QueueSectionHeader(
                 )
             }
         }
-        if (section == QueueSection.HISTORY) {
+        if (section == QueueSection.HISTORY || section == QueueSection.NOW_PLAYING) {
+            val clearingHistory = section == QueueSection.HISTORY
             Text(
-                text = stringResource(R.string.clear),
+                text = stringResource(if (clearingHistory) R.string.clear else R.string.pc_queue_clear),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = Color.White.copy(alpha = 0.85f),
                 modifier = Modifier
                     .clip(CircleShape)
                     .background(Color.White.copy(alpha = 0.12f))
-                    .clickable(onClick = onClearHistory)
+                    .clickable(
+                        role = androidx.compose.ui.semantics.Role.Button,
+                        onClick = if (clearingHistory) onClearHistory else onClearQueue,
+                    )
                     .padding(horizontal = 12.dp, vertical = 5.dp),
             )
         }

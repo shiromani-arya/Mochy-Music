@@ -21,6 +21,8 @@ sealed class QueueType : Serializable {
 }
 
 sealed class QueueData : Serializable {
+    data class Cleared(val shuffleOrder: IntArray?, val manualIndices: IntArray) : QueueData()
+
     data class YouTubeData(
         val endpoint: String,
         val continuation: String? = null

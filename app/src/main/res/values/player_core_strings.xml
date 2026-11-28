@@ -145,6 +145,7 @@
     <string name="pc_loading">Loading</string>
     <string name="pc_stream_error_timeout">Error, timeout in %1$ds</string>
     <string name="pc_queue_empty">Nothing else queued</string>
+    <string name="pc_queue_clear">Clear Queue</string>
     <string name="pc_queue_autoplay">Autoplay</string>
     <string name="pc_queue_from">Queue from %1$s</string>
     <string name="pc_queue_similar">Similar music</string>
