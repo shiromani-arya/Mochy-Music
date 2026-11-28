@@ -440,7 +440,6 @@ class MusicService :
 
     // Bumped whenever the queue is replaced, so in-flight loads for an old queue don't append to the new one.
     private var queueGeneration = 0
-    private var queueRefillSuppressed = false
     private var initialQueueLoading = false
     private var runwayJob: Job? = null
 
@@ -2315,7 +2314,6 @@ class MusicService :
         manual: List<MediaItem> = upcomingManualItems(),
         restoredClear: QueueData.Cleared? = null,
     ) {
-        queueRefillSuppressed = restoredClear != null
         currentQueue = queue
         val listQueue = queue as? ListQueue
         if (listQueue?.playlistId != null) {
@@ -2345,7 +2343,7 @@ class MusicService :
         }
         scope.launch(SilentHandler) {
             try {
-                loadInitialQueue(queue, generation, playWhenReady, blend, read, manual, restoredClear)
+                loadInitialQueue(queue, generation, playWhenReady, blend, read, restoredClear)
             } finally {
                 if (generation == queueGeneration) {
                     initialQueueLoading = false
@@ -2362,7 +2360,6 @@ class MusicService :
         playWhenReady: Boolean,
         blend: Boolean = false,
         read: Queue.Status? = null,
-        manual: List<MediaItem> = emptyList(),
         restoredClear: QueueData.Cleared? = null,
     ) {
         // read once only: a youtube queue moves on to its next page if it's asked twice
@@ -2380,6 +2377,8 @@ class MusicService :
         }
         if (initialStatus.items.isEmpty()) return
 
+        // Read the live manual queue after loading so a clear during the request stays cleared.
+        val manual = upcomingManualItems()
         originalQueueSize = initialStatus.items.size + manual.size
         if (preloadId != null) {
             val items = initialStatus.items
@@ -2435,19 +2434,8 @@ class MusicService :
     fun clearQueue() {
         if (!playerInitialized.value || player.currentMediaItem == null) return
 
-        queueRefillSuppressed = true
-        resetQueueRunway()
-        initialQueueLoading = false
-
-        val timeline = player.currentTimeline
-        val upcoming = mutableListOf<Int>()
-        var index = player.currentMediaItemIndex
-        while (true) {
-            index = timeline.getNextWindowIndex(index, REPEAT_MODE_OFF, player.shuffleModeEnabled)
-            if (index == C.INDEX_UNSET) break
-            upcoming += index
-        }
-        upcoming.sort()
+        val upcoming = upcomingManualIndices().sorted()
+        if (upcoming.isEmpty()) return
         // Remove contiguous ranges from the back so the remaining indices stay valid.
         var end = upcoming.lastIndex
         while (end >= 0) {
@@ -2456,7 +2444,6 @@ class MusicService :
             player.removeMediaItems(upcoming[start], upcoming[end] + 1)
             end = start - 1
         }
-        originalQueueSize = player.mediaItemCount
         if (dataStore.get(PersistentQueueKey, true)) saveQueueToDisk()
     }
 
@@ -2506,18 +2493,21 @@ class MusicService :
      * (shuffle included). These are carried over when another song is started, so playing
      * something else never drops them.
      */
-    private fun upcomingManualItems(): List<MediaItem> {
+    private fun upcomingManualItems(): List<MediaItem> =
+        upcomingManualIndices().map(player::getMediaItemAt)
+
+    private fun upcomingManualIndices(): List<Int> {
         val timeline = player.currentTimeline
         if (timeline.isEmpty) return emptyList()
         val shuffle = player.shuffleModeEnabled
-        val found = ArrayList<MediaItem>()
+        val found = ArrayList<Int>()
         var index = player.currentMediaItemIndex
         var steps = 0
         while (steps++ < timeline.windowCount) {
             index = timeline.getNextWindowIndex(index, REPEAT_MODE_OFF, shuffle)
             if (index == C.INDEX_UNSET) break
             val item = player.getMediaItemAt(index)
-            if (item.isManualQueued && !item.isAutoplay) found += item
+            if (item.isManualQueued && !item.isAutoplay) found += index
         }
         return found
     }
@@ -2629,7 +2619,6 @@ class MusicService :
      */
     private fun ensureQueueRunway() {
         if (!playerInitialized.value) return
-        if (queueRefillSuppressed) return
         if (initialQueueLoading || runwayJob?.isActive == true) return
         if (player.mediaItemCount == 0) return
         if (dataStore.get(DisableLoadMoreWhenRepeatAllKey, false) && player.repeatMode == REPEAT_MODE_ALL) return
@@ -2812,7 +2801,6 @@ class MusicService :
         val currentMediaMetadata = player.currentMetadata ?: return
         val currentMediaId = currentMediaMetadata.id
 
-        queueRefillSuppressed = false
         resetQueueRunway()
         val generation = queueGeneration
         initialQueueLoading = true
@@ -3053,6 +3041,7 @@ class MusicService :
             placeManualInShuffleOrder(insertAt until insertAt + queued.size, afterIndex)
         }
         player.prepare()
+        if (dataStore.get(PersistentQueueKey, true)) saveQueueToDisk(onlyChanges = true)
     }
 
     /**
@@ -3473,7 +3462,6 @@ class MusicService :
         }
         if (events.contains(EVENT_TIMELINE_CHANGED)) {
             scheduleCrossfade()
-            if (queueRefillSuppressed && dataStore.get(PersistentQueueKey, true)) saveQueueToDisk()
         }
 
         if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED)) {
@@ -4803,7 +4791,7 @@ class MusicService :
 
     // a cheap fingerprint of everything in the queue and automix files: the songs, where in them we are, and how they play
     private fun queueKey(): Int {
-        var key = java.util.Objects.hash(queueTitle, activePlaylistId, player.currentMediaItemIndex, player.shuffleModeEnabled, player.repeatMode, player.playWhenReady, playerVolume.value, queueRefillSuppressed)
+        var key = java.util.Objects.hash(queueTitle, activePlaylistId, player.currentMediaItemIndex, player.shuffleModeEnabled, player.repeatMode, player.playWhenReady, playerVolume.value)
         for (i in 0 until player.mediaItemCount) {
             val item = player.getMediaItemAt(i)
             key = 31 * key + item.mediaId.hashCode()
@@ -4822,8 +4810,8 @@ class MusicService :
         val position = player.currentPosition
         val queueChanged = key != savedQueueKey
         if (onlyChanges && !queueChanged && kotlin.math.abs(position - savedPosition) < PositionSaveStepMs) return
-        // Cleared queues restore position from the same snapshot as their playback order.
-        val writeQueue = !onlyChanges || queueChanged || queueRefillSuppressed
+        // A timed save with only the position changed writes just the small player state.
+        val writeQueue = !onlyChanges || queueChanged
         savedQueueKey = key
         savedPosition = position
 
@@ -4838,21 +4826,12 @@ class MusicService :
                 }.toIntArray()
             } else null
             val persistQueue = if (writeQueue) {
-                val currentIndex = player.currentMediaItemIndex
-                val snapshot = currentQueue.toPersistQueue(
+                currentQueue.toPersistQueue(
                     title = queueTitle,
                     items = savedIndices.mapNotNull { savedItems[it].metadata },
-                    mediaItemIndex = if (queueRefillSuppressed) savedIndices.count { it < currentIndex } else currentIndex,
+                    mediaItemIndex = player.currentMediaItemIndex,
                     position = player.currentPosition,
                 )
-                if (queueRefillSuppressed) {
-                    val shuffleOrder = if (player.shuffleModeEnabled) {
-                        val indexMap = IntArray(savedItems.size) { C.INDEX_UNSET }
-                        savedIndices.forEachIndexed { index, sourceIndex -> indexMap[sourceIndex] = index }
-                        player.shuffleOrderIndices().map { indexMap[it] }.filter { it != C.INDEX_UNSET }.toIntArray()
-                    } else null
-                    snapshot.copy(queueData = QueueData.Cleared(shuffleOrder, checkNotNull(manualIndices)))
-                } else snapshot
             } else null
 
             val persistAutomix = if (writeQueue) {
@@ -5449,20 +5428,14 @@ class MusicService :
     private fun copyPlayOrder(from: Player, to: ExoPlayer) {
         val timeline = from.currentTimeline
         if (timeline.isEmpty || timeline.windowCount != to.mediaItemCount) return
-        val order = from.shuffleOrderIndices()
-        if (order.size != timeline.windowCount) return
-        to.setShuffleOrder(DefaultShuffleOrder(order.toIntArray(), System.currentTimeMillis()))
-    }
-
-    private fun Player.shuffleOrderIndices(): List<Int> {
-        val timeline = currentTimeline
         val order = ArrayList<Int>(timeline.windowCount)
         var index = timeline.getFirstWindowIndex(true)
         while (index != C.INDEX_UNSET && order.size < timeline.windowCount) {
             order += index
             index = timeline.getNextWindowIndex(index, REPEAT_MODE_OFF, true)
         }
-        return order
+        if (order.size != timeline.windowCount) return
+        to.setShuffleOrder(DefaultShuffleOrder(order.toIntArray(), System.currentTimeMillis()))
     }
 
     private fun performCrossfadeSwap(durationMs: Long, skipCurve: Boolean = false, incomingFx: CrossmixTransitionAudioProcessor? = null) {

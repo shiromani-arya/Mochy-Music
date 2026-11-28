@@ -20,6 +20,8 @@ enum class AccountService(
     val playerOrigins: Set<String> = emptySet(),
     /** Tidal's web player turns phones away, so it's opened as a desktop site. */
     val desktopSite: Boolean = false,
+    /** Additional request destinations for account import from a trusted player page. */
+    val importRequestOrigins: Set<String> = emptySet(),
 ) {
     SPOTIFY(
         route = "spotify",
@@ -27,6 +29,7 @@ enum class AccountService(
         loginUrl = "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F",
         webOrigins = listOf("https://accounts.spotify.com", "https://open.spotify.com", "https://www.spotify.com"),
         playerOrigins = setOf("https://open.spotify.com"),
+        importRequestOrigins = setOf("https://api-partner.spotify.com"),
     ),
     APPLE_MUSIC(
         route = "apple_music",

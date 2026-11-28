@@ -26,7 +26,6 @@ import com.mochyy.mochymusic.extensions.getCurrentQueueIndex
 import com.mochyy.mochymusic.extensions.getQueueWindows
 import com.mochyy.mochymusic.extensions.isAutoplay
 import com.mochyy.mochymusic.extensions.isManualQueued
-import com.mochyy.mochymusic.extensions.withAutoplay
 import com.mochyy.mochymusic.extensions.metadata
 import com.mochyy.mochymusic.models.MediaMetadata
 import com.mochyy.mochymusic.songedit.SongEdits
@@ -628,13 +627,13 @@ class PlayerConnection(
         }
     }
 
-    /** Takes a song out of wherever it is in the queue and puts it next, as one the user queued. */
+    /** Moves a manual entry next, or queues a copy of a playback-context entry. */
     fun playQueueItemNext(uid: Int) {
         val index = mediaIndexOf(uid)
         if (index == C.INDEX_UNSET || index == player.currentMediaItemIndex) return
         try {
-            val item = player.getMediaItemAt(index).withAutoplay(false)
-            player.removeMediaItem(index)
+            val item = player.getMediaItemAt(index)
+            if (item.isManualQueued && !item.isAutoplay) player.removeMediaItem(index)
             service.playNext(listOf(item))
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Error in playQueueItemNext")

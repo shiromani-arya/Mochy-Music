@@ -21,6 +21,7 @@ sealed class QueueType : Serializable {
 }
 
 sealed class QueueData : Serializable {
+    // Read snapshots from the first Clear Queue implementation.
     data class Cleared(val shuffleOrder: IntArray?, val manualIndices: IntArray) : QueueData()
 
     data class YouTubeData(

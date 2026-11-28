@@ -486,6 +486,7 @@ fun SetupWizardScreen(
                         CaptureWebContent(
                             startUrl = session.service.loginUrl.orEmpty(),
                             playerOrigins = session.service.playerOrigins,
+                            importRequestOrigins = session.service.importRequestOrigins,
                             desktopSite = session.service.desktopSite,
                             onHeader = session::onHeader,
                             onTick = { view -> session.service.onSignInTick(view, session::onApplePageProbe, session::onCookies) },

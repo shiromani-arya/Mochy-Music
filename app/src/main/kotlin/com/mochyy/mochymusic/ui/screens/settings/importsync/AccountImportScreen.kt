@@ -236,6 +236,7 @@ fun AccountImportScreen(
                     },
                 startUrl = service.loginUrl.orEmpty(),
                 playerOrigins = service.playerOrigins,
+                importRequestOrigins = service.importRequestOrigins,
                 desktopSite = service.desktopSite,
                 onHeader = viewModel::onHeader,
                 onTick = { view -> service.onSignInTick(view, viewModel::onApplePageProbe, viewModel::onCookies) },

@@ -370,7 +370,9 @@ fun QueueScreen(
                     is QueueRow.Header -> QueueSectionHeader(
                         section = row.section,
                         queueTitle = queueTitle,
-                        onClearQueue = playerConnection::clearQueue,
+                        onClearQueue = if (row.section == QueueSection.NEXT_IN_QUEUE && row.runStart == null) {
+                            playerConnection::clearQueue
+                        } else null,
                         onClearHistory = {
                             playerConnection.removeQueueItems(
                                 rows.mapNotNull { (it as? QueueRow.Song)?.takeIf { song -> song.section == QueueSection.HISTORY }?.item?.uid }
@@ -476,8 +478,8 @@ private sealed interface QueueRow {
     val key: Any
     val contentType: String
 
-    data class Header(val section: QueueSection) : QueueRow {
-        override val key: Any get() = "queue_header_${section.name}"
+    data class Header(val section: QueueSection, val runStart: Int? = null) : QueueRow {
+        override val key: Any get() = "queue_header_${section.name}_${runStart ?: "first"}"
         override val contentType get() = "header"
     }
 
@@ -494,10 +496,8 @@ private sealed interface QueueRow {
 /**
  * Splits the play order around the current song, which gets a section of its own. The rows keep
  * each song's key as it moves History <- Now Playing <- Continue, so a song change slides the
- * rows up a place rather than swapping them out. Autoplay songs are the tail of what's to come
- * (the service only appends them and keeps user-queued songs in front), so Continue Playing runs
- * up to the first of them. Songs the user queued by hand lead the upcoming ones, in their own
- * Next in Queue section.
+ * rows up a place rather than swapping them out. Upcoming sections follow the actual play order,
+ * including when shuffle leaves manual entries in more than one run.
  */
 private fun buildQueueRows(items: List<QueueItemData>, currentIndex: Int): List<QueueRow> {
     val rows = ArrayList<QueueRow>(items.size + 4)
@@ -520,31 +520,27 @@ private fun buildQueueRows(items: List<QueueItemData>, currentIndex: Int): List<
         addSong(current, QueueSection.NOW_PLAYING)
     }
 
-    // what the user queued by hand comes first, in the order they queued it
-    var i = current + 1
-    val nextStart = i
-    while (i < items.size && items[i].isManual && !items[i].isAutoplay) i++
-    val hasNext = i > nextStart
-    if (hasNext) {
-        rows += QueueRow.Header(QueueSection.NEXT_IN_QUEUE)
-        for (j in nextStart until i) addSong(j, QueueSection.NEXT_IN_QUEUE)
-    }
-
-    val continueStart = i
-    var continueEnd = i
-    while (continueEnd < items.size && !items[continueEnd].isAutoplay) continueEnd++
-    val hasContinue = continueEnd > continueStart
-    val hasAutoplay = continueEnd < items.size
-
-    if (hasContinue || !hasNext) {
+    val firstUpcoming = current + 1
+    val shownSections = mutableSetOf<QueueSection>()
+    if (firstUpcoming == items.size || items[firstUpcoming].isAutoplay) {
         rows += QueueRow.Header(QueueSection.CONTINUE)
-        for (j in continueStart until continueEnd) addSong(j, QueueSection.CONTINUE)
-        if (!hasContinue && !hasAutoplay) rows += QueueRow.Empty
+        shownSections += QueueSection.CONTINUE
+        if (firstUpcoming == items.size) rows += QueueRow.Empty
     }
-
-    if (hasAutoplay) {
-        rows += QueueRow.Header(QueueSection.AUTOPLAY)
-        for (j in continueEnd until items.size) addSong(j, QueueSection.AUTOPLAY)
+    var previousSection: QueueSection? = null
+    for (index in firstUpcoming until items.size) {
+        val item = items[index]
+        val section = when {
+            item.isAutoplay -> QueueSection.AUTOPLAY
+            item.isManual -> QueueSection.NEXT_IN_QUEUE
+            else -> QueueSection.CONTINUE
+        }
+        if (section != previousSection) {
+            val runStart = if (shownSections.add(section)) null else index
+            rows += QueueRow.Header(section, runStart)
+            previousSection = section
+        }
+        addSong(index, section)
     }
     return rows
 }
@@ -566,7 +562,7 @@ private fun precedingUid(rows: List<QueueRow>, index: Int, currentUid: Int?): In
 private fun QueueSectionHeader(
     section: QueueSection,
     queueTitle: String?,
-    onClearQueue: () -> Unit,
+    onClearQueue: (() -> Unit)?,
     onClearHistory: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -610,7 +606,8 @@ private fun QueueSectionHeader(
                 )
             }
         }
-        if (section == QueueSection.HISTORY || section == QueueSection.NOW_PLAYING) {
+        val clear = if (section == QueueSection.HISTORY) onClearHistory else onClearQueue
+        if (clear != null) {
             val clearingHistory = section == QueueSection.HISTORY
             Text(
                 text = stringResource(if (clearingHistory) R.string.clear else R.string.pc_queue_clear),
@@ -622,7 +619,7 @@ private fun QueueSectionHeader(
                     .background(Color.White.copy(alpha = 0.12f))
                     .clickable(
                         role = androidx.compose.ui.semantics.Role.Button,
-                        onClick = if (clearingHistory) onClearHistory else onClearQueue,
+                        onClick = clear,
                     )
                     .padding(horizontal = 12.dp, vertical = 5.dp),
             )

@@ -23,6 +23,7 @@ plugins {
 fun releaseSecret(name: String): String? = localProperties.getProperty(name) ?: System.getenv(name)
 val releaseKeystore = file("keystore/release.keystore")
 val hasReleaseSigning = releaseKeystore.exists() && listOf("STORE_PASSWORD", "KEY_ALIAS", "KEY_PASSWORD").all { releaseSecret(it) != null }
+val usePersonalDebugSigning = providers.gradleProperty("mochyPersonalDebugSigning").orNull == "true"
 
 extensions.configure<ApplicationExtension> {
     namespace = "com.mochyy.mochymusic"
@@ -213,6 +214,23 @@ extensions.configure<ApplicationExtension> {
     }
 
     signingConfigs {
+        if (usePersonalDebugSigning) {
+            create("personalDebug") {
+                val keystorePath = requireNotNull(providers.environmentVariable("MOCHY_PERSONAL_KEYSTORE_PATH").orNull?.takeIf { it.isNotBlank() }) {
+                    "Personal debug signing requires MOCHY_PERSONAL_KEYSTORE_PATH."
+                }
+                val password = requireNotNull(providers.environmentVariable("MOCHY_PERSONAL_KEYSTORE_PASSWORD").orNull?.takeIf { it.isNotBlank() }) {
+                    "Personal debug signing requires MOCHY_PERSONAL_KEYSTORE_PASSWORD."
+                }
+                storeFile = file(keystorePath).also {
+                    require(it.isFile) { "The personal debug keystore file is missing." }
+                }
+                storeType = "PKCS12"
+                storePassword = password
+                keyAlias = "mochy-personal"
+                keyPassword = password
+            }
+        }
         create("persistentDebug") {
             storeFile = file("persistent-debug.keystore")
             storePassword = "android"
@@ -257,7 +275,7 @@ extensions.configure<ApplicationExtension> {
         debug {
             applicationIdSuffix = ".debug"
             isDebuggable = true
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (usePersonalDebugSigning) "personalDebug" else "debug")
         }
 
         // Release-identical performance with the profiler still attachable.

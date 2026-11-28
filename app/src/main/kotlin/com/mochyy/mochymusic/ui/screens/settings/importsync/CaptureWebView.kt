@@ -205,6 +205,7 @@ fun CaptureWebView(
     onHeader: (name: String, value: String, url: String) -> Unit,
     onTick: (WebView) -> Unit,
     onExit: () -> Unit,
+    importRequestOrigins: Set<String> = emptySet(),
 ) {
     var pageLoading by remember { mutableStateOf(true) }
     Column(
@@ -221,6 +222,7 @@ fun CaptureWebView(
         CaptureWebContent(
             startUrl = startUrl,
             playerOrigins = playerOrigins,
+            importRequestOrigins = importRequestOrigins,
             desktopSite = desktopSite,
             onHeader = onHeader,
             onTick = onTick,
@@ -244,6 +246,7 @@ fun CaptureWebContent(
     modifier: Modifier = Modifier,
     onUrlChange: (String) -> Unit = {},
     onLoadingChange: (Boolean) -> Unit = {},
+    importRequestOrigins: Set<String> = emptySet(),
 ) {
     val currentOnHeader by rememberUpdatedState(onHeader)
     val currentOnTick by rememberUpdatedState(onTick)
@@ -252,15 +255,6 @@ fun CaptureWebContent(
     var mainWebView by remember { mutableStateOf<WebView?>(null) }
     var popupWebView by remember { mutableStateOf<WebView?>(null) }
     val currentMainUrl = remember { AtomicReference<String?>(null) }
-    val bridge = remember(playerOrigins) {
-        CaptureBridge { name, value, url ->
-            // Verify both the actual WebView main-frame URL and the reported request URL against playerOrigins
-            val activeUrl = currentMainUrl.get()
-            if (playerOrigins.isEmpty() || (isPlayerPage(activeUrl, playerOrigins) && isPlayerPage(url, playerOrigins))) {
-                currentOnHeader(name, value, url)
-            }
-        }
-    }
     val documentStartSupported = remember { WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) }
 
     fun WebView.configure(isPopup: Boolean) {
@@ -289,7 +283,16 @@ fun CaptureWebContent(
         hideAppIdentity()
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-        addJavascriptInterface(bridge, BRIDGE_NAME)
+        addJavascriptInterface(
+            CaptureBridge { name, value, url ->
+                val destinationAllowed = isPlayerPage(url, playerOrigins) ||
+                    (!isPopup && isPlayerPage(url, importRequestOrigins))
+                if (playerOrigins.isEmpty() || (isPlayerPage(currentMainUrl.get(), playerOrigins) && destinationAllowed)) {
+                    currentOnHeader(name, value, url)
+                }
+            },
+            BRIDGE_NAME,
+        )
         // only the web player is watched; the sign-in pages themselves are left untouched
         if (documentStartSupported && playerOrigins.isNotEmpty()) {
             runCatching { WebViewCompat.addDocumentStartJavaScript(this, HOOK_JS, playerOrigins) }
@@ -332,7 +335,11 @@ fun CaptureWebContent(
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val url = request.url?.toString().orEmpty()
-                if (playerOrigins.isNotEmpty() && !isPlayerPage(url, playerOrigins)) return null
+                if (playerOrigins.isNotEmpty() && !isPlayerPage(url, playerOrigins)) {
+                    if (isPopup || request.isForMainFrame || !isPlayerPage(currentMainUrl.get(), playerOrigins) ||
+                        !isPlayerPage(url, importRequestOrigins)
+                    ) return null
+                }
                 request.requestHeaders?.forEach { (name, value) ->
                     if (name.lowercase() in SESSION_HEADERS) currentOnHeader(name, value, url)
                 }
@@ -465,16 +472,16 @@ fun WebLoginHeader(title: String, subtitle: String, onBack: () -> Unit) {
 
 // exact origin check so "https://music.apple.com.evil.com" never matches "https://music.apple.com"
 private fun isPlayerPage(url: String?, playerOrigins: Set<String>): Boolean {
-    if (url.isNullOrBlank()) return false
+    if (url.isNullOrBlank() || playerOrigins.isEmpty()) return false
     val target = runCatching { java.net.URI(url) }.getOrNull() ?: return false
     val tScheme = target.scheme?.lowercase() ?: return false
     val tHost = target.host?.lowercase() ?: return false
-    val tPort = if (target.port > 0) target.port else defaultPort(tScheme)
+    val tPort = if (target.port >= 0) target.port else defaultPort(tScheme)
     return playerOrigins.any { raw ->
         val allowed = runCatching { java.net.URI(raw) }.getOrNull() ?: return@any false
         val aScheme = allowed.scheme?.lowercase() ?: return@any false
         val aHost = allowed.host?.lowercase() ?: return@any false
-        val aPort = if (allowed.port > 0) allowed.port else defaultPort(aScheme)
+        val aPort = if (allowed.port >= 0) allowed.port else defaultPort(aScheme)
         tScheme == aScheme && tHost == aHost && tPort == aPort
     }
 }
