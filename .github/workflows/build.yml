@@ -168,7 +168,9 @@ jobs:
             exit 1
           fi
           report=$("$apksigner" verify --print-certs "${apks[0]}")
-          actual=$(awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ { print tolower($NF) }' <<< "$report")
+          # Newer Build Tools label certificates by signature scheme. Require every reported
+          # APK signer digest to match, even when the same signer appears under several schemes.
+          actual=$(awk '/^(Signer (#[0-9]+|\([^)]*\))|V[1-4](\.[0-9]+)? Signer( \([^)]*\))?:) certificate SHA-256 digest:/ { print tolower($NF) }' <<< "$report" | sort -u)
           if [[ ! "$EXPECTED_FINGERPRINT" =~ ^[a-f0-9]{64}$ || "$actual" != "$EXPECTED_FINGERPRINT" ]]; then
             echo "::error::APK signer does not match the personal signing certificate."
             exit 1
