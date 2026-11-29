@@ -6,26 +6,31 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.music.innertube.YouTube
-import com.music.innertube.models.WatchEndpoint
 import com.music.innertube.models.YTItem
 import com.music.innertube.models.filterExplicit
 import com.music.innertube.models.filterVideoSongs
 import com.music.innertube.utils.YouTubeUrlParser
 import com.mochyy.mochymusic.constants.HideExplicitKey
 import com.mochyy.mochymusic.constants.HideVideoSongsKey
+import com.mochyy.mochymusic.constants.OfflineModeKey
 import com.mochyy.mochymusic.db.MusicDatabase
 import com.mochyy.mochymusic.db.entities.SearchHistory
 import com.mochyy.mochymusic.utils.dataStore
 import com.mochyy.mochymusic.utils.get
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -42,15 +47,22 @@ constructor(
 
     init {
         viewModelScope.launch {
-            query
-                .flatMapLatest { query ->
-                    if (query.isEmpty()) {
+            val offlineMode = context.dataStore.data
+                .map { it[OfflineModeKey] ?: false }
+                .distinctUntilChanged()
+            combine(query.map { it.trim() }.distinctUntilChanged(), offlineMode) { text, offline ->
+                text to offline
+            }
+                .flatMapLatest { (query, offline) ->
+                    val results = if (query.isEmpty()) {
                         database.searchHistory().map { history ->
                             SearchSuggestionViewState(
                                 history = history,
                             )
                         }
-                    } else if (com.mochyy.mochymusic.utils.OfflineMode.isOn) {
+                    } else if (query.length < 2) {
+                        database.searchHistory(query).map { SearchSuggestionViewState(history = it.take(3)) }
+                    } else if (offline) {
                         // offline: the library is all there is to search, shown where YouTube's
                         // top results would be
                         combine(
@@ -68,44 +80,43 @@ constructor(
                             )
                         }
                     } else {
-                        val parsedUrl = YouTubeUrlParser.parse(query)
-                        val parsedItem = if (parsedUrl != null) fetchParsedUrlItem(parsedUrl) else null
-
-                        val result = if (parsedUrl != null) null else YouTube.searchSuggestions(query).getOrNull()
-                        val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-                        val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
-
-                        database
-                            .searchHistory(query)
-                            .map { it.take(3) }
-                            .map { history ->
-                                SearchSuggestionViewState(
-                                    history = history,
-                                    suggestions =
-                                    result
-                                        ?.queries
-                                        ?.filter { suggestionQuery ->
-                                            history.none { it.query == suggestionQuery }
-                                        }
-                                        // a suggestion repeated twice gave two rows the same key and closed the app
-                                        ?.distinct()
-                                        .orEmpty(),
-                                    items = listOfNotNull(parsedItem) +
-                                    result
-                                        ?.recommendedItems
-                                        ?.distinctBy { it.id }
-                                        ?.filter { it.id != parsedItem?.id }
-                                        ?.filterExplicit(hideExplicit)
-                                        ?.filterVideoSongs(hideVideoSongs)
-                                        .orEmpty(),
-                                    isFromLink = parsedUrl != null
-                                )
-                            }
+                        combine(database.searchHistory(query), onlineSuggestions(query)) { history, remote ->
+                            val recent = history.take(3)
+                            remote.copy(
+                                history = recent,
+                                suggestions = remote.suggestions.filter { suggestion ->
+                                    recent.none { it.query == suggestion }
+                                },
+                            )
+                        }
                     }
+                    results.map { it.copy(query = query, offline = offline) }
                 }.collect {
                     _viewState.value = it
                 }
         }
+    }
+
+    private fun onlineSuggestions(query: String) = flow {
+        emit(SearchSuggestionViewState(isLoading = true))
+        val parsedUrl = YouTubeUrlParser.parse(query)
+        // Debounce inside flatMapLatest so each edit immediately cancels the old lookup.
+        if (parsedUrl == null) delay(SuggestionDebounceMs)
+        val result = withTimeoutOrNull(SuggestionTimeoutMs) {
+            if (parsedUrl != null) {
+                SearchSuggestionViewState(items = listOfNotNull(fetchParsedUrlItem(parsedUrl)), isFromLink = true)
+            } else {
+                val suggestions = YouTube.searchSuggestions(query).getOrNull()
+                SearchSuggestionViewState(
+                    suggestions = suggestions?.queries.orEmpty().distinct(),
+                    items = suggestions?.recommendedItems.orEmpty()
+                        .distinctBy { it.id }
+                        .filterExplicit(context.dataStore.get(HideExplicitKey, false))
+                        .filterVideoSongs(context.dataStore.get(HideVideoSongsKey, false)),
+                )
+            }
+        }
+        emit(result ?: SearchSuggestionViewState())
     }
 
     private suspend fun fetchParsedUrlItem(parsedUrl: YouTubeUrlParser.ParsedUrl): YTItem? {
@@ -122,6 +133,8 @@ constructor(
             }
             println("[LINK_PARSE_DEBUG] Fetch successful: ${item?.id} (${item?.javaClass?.simpleName})")
             item
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             println("[LINK_PARSE_DEBUG] Fetch failed: ${e.message}")
             e.printStackTrace()
@@ -131,6 +144,9 @@ constructor(
 }
 
 data class SearchSuggestionViewState(
+    val query: String = "",
+    val offline: Boolean = false,
+    val isLoading: Boolean = false,
     val history: List<SearchHistory> = emptyList(),
     val suggestions: List<String> = emptyList(),
     val items: List<YTItem> = emptyList(),
@@ -139,3 +155,5 @@ data class SearchSuggestionViewState(
 
 /** how many of each kind offline search shows */
 private const val OfflinePreviewSize = 8
+private const val SuggestionDebounceMs = 300L
+private const val SuggestionTimeoutMs = 5_000L

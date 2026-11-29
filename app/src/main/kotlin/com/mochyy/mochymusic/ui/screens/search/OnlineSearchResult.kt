@@ -105,6 +105,7 @@ import com.mochyy.mochymusic.ui.menu.YouTubeSongMenu
 import com.mochyy.mochymusic.ui.utils.resize
 import com.mochyy.mochymusic.utils.rememberPreference
 import com.mochyy.mochymusic.viewmodels.OnlineSearchViewModel
+import com.mochyy.mochymusic.viewmodels.OnlineSearchSuggestionViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import com.mochyy.mochymusic.ui.component.navigateToTab
@@ -133,6 +134,7 @@ fun OnlineSearchResult(
     val focusManager = LocalFocusManager.current
     val coroutineScope = rememberCoroutineScope()
     val pauseSearchHistory by rememberPreference(PauseSearchHistoryKey, defaultValue = false)
+    val offlineMode by rememberPreference(com.mochyy.mochymusic.constants.OfflineModeKey, defaultValue = false)
     val profilePicStr by rememberPreference(ProfilePicUriKey, defaultValue = "")
 
     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
@@ -146,6 +148,14 @@ fun OnlineSearchResult(
 
     var query by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(viewModel.query, TextRange(viewModel.query.length)))
+    }
+    // On its side the search field and suggestions both live in SearchSidePane.
+    val landscape = com.mochyy.mochymusic.ui.utils.isLandscapeLayout()
+    val editing = !landscape && query.text.trim() != viewModel.query
+    val suggestionViewModel: OnlineSearchSuggestionViewModel = hiltViewModel()
+    val suggestionState by suggestionViewModel.viewState.collectAsState()
+    LaunchedEffect(editing, query.text) {
+        suggestionViewModel.query.value = if (editing) query.text else ""
     }
 
     val listState = rememberLazyListState()
@@ -169,12 +179,21 @@ fun OnlineSearchResult(
         }
     }
 
-    BackHandler { navController.navigateUp() }
+    BackHandler {
+        if (editing) {
+            query = TextFieldValue(viewModel.query, TextRange(viewModel.query.length))
+            focusManager.clearFocus()
+        } else {
+            navController.navigateUp()
+        }
+    }
 
-    val submit: (String) -> Unit = remember(navController, pauseSearchHistory) {
+    val submit: (String) -> Unit = remember(navController, pauseSearchHistory, offlineMode) {
         { raw ->
             val text = raw.trim()
-            if (text.isNotEmpty() && text != viewModel.query) {
+            if (text.isNotEmpty() && offlineMode) {
+                focusManager.clearFocus()
+            } else if (text.isNotEmpty() && text != viewModel.query) {
                 focusManager.clearFocus()
                 navController.navigate(searchRoute(text)) {
                     popUpTo(searchRoute(viewModel.query)) {
@@ -226,8 +245,6 @@ fun OnlineSearchResult(
     }
 
     val bottomInset = LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding()
-    // on its side the field is in the pane at the left (SearchSidePane): only the kinds of result sit over the list
-    val landscape = com.mochyy.mochymusic.ui.utils.isLandscapeLayout()
     val statusTop = WindowInsets.stableStatusBars.asPaddingValues().calculateTopPadding()
 
     val top = remember(summary, viewModel.query) {
@@ -247,7 +264,20 @@ fun OnlineSearchResult(
         ) {
             // wide screens show the results two to a row, so the rows aren't mostly empty space
             val columns = if (maxWidth >= 600.dp) 2 else 1
-            LazyColumn(
+            if (editing) {
+                SearchActiveContent(
+                    listState = rememberLazyListState(),
+                    query = query.text,
+                    suggestionState = suggestionState,
+                    onFill = { query = TextFieldValue(it, TextRange(it.length)) },
+                    onSubmit = submit,
+                    onDeleteHistory = { entry ->
+                        coroutineScope.launch(Dispatchers.IO) { database.query { delete(entry) } }
+                    },
+                    navController = navController,
+                    topPadding = searchTopBarHeight(withTitle = true, extra = 46.dp),
+                )
+            } else LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(

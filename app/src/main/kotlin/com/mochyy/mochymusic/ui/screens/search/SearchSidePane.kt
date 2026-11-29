@@ -138,7 +138,7 @@ fun SearchSidePane(
             SearchActiveContent(
                 listState = listState,
                 query = query.text,
-                state = suggestionState,
+                suggestionState = suggestionState,
                 onFill = { text -> onQueryChange(TextFieldValue(text, TextRange(text.length))) },
                 onSubmit = commit,
                 onDeleteHistory = { entry ->

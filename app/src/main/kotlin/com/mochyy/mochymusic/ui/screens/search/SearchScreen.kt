@@ -142,7 +142,7 @@ fun SearchScreen(
     val suggestionState by suggestionViewModel.viewState.collectAsState()
 
     LaunchedEffect(active, query.text) {
-        if (active) suggestionViewModel.query.value = query.text
+        suggestionViewModel.query.value = if (active) query.text else ""
     }
 
     val browseListState = rememberLazyListState()
@@ -265,7 +265,7 @@ fun SearchScreen(
                     SearchActiveContent(
                         listState = activeListState,
                         query = query.text,
-                        state = suggestionState,
+                        suggestionState = suggestionState,
                         onFill = { text ->
                             query = TextFieldValue(text, TextRange(text.length))
                         },
@@ -430,7 +430,7 @@ private fun SearchBrowseContent(
 internal fun SearchActiveContent(
     listState: LazyListState,
     query: String,
-    state: com.mochyy.mochymusic.viewmodels.SearchSuggestionViewState,
+    suggestionState: com.mochyy.mochymusic.viewmodels.SearchSuggestionViewState,
     onFill: (String) -> Unit,
     onSubmit: (String) -> Unit,
     onDeleteHistory: (SearchHistory) -> Unit,
@@ -439,6 +439,8 @@ internal fun SearchActiveContent(
 ) {
     val playerConnection = LocalPlayerConnection.current
     val offlineMode by rememberPreference(com.mochyy.mochymusic.constants.OfflineModeKey, defaultValue = false)
+    val searchText = query.trim()
+    val state = suggestionState.takeIf { it.query == searchText && it.offline == offlineMode }
     val bottomInset = LocalPlayerAwareWindowInsets.current
         .asPaddingValues()
         .calculateBottomPadding()
@@ -451,31 +453,31 @@ internal fun SearchActiveContent(
             bottom = bottomInset + 24.dp,
         ),
     ) {
-        if (query.isEmpty()) {
-            if (state.history.isNotEmpty()) {
-                item(key = "history_header") {
-                    SearchSectionHeader(title = stringResource(R.string.search_history))
-                }
-                items(
-                    items = state.history,
-                    key = { "history_${it.query}" },
-                    contentType = { "history" },
-                ) { entry ->
-                    SearchSimpleRow(
-                        text = entry.query,
-                        leadingIcon = R.drawable.history,
-                        onClick = { onSubmit(entry.query) },
-                        trailing = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                RowGlyph(R.drawable.close) { onDeleteHistory(entry) }
-                                Spacer(modifier = Modifier.width(4.dp))
-                                RowGlyph(R.drawable.arrow_top_left) { onFill(entry.query) }
-                            }
-                        },
-                    )
-                }
+        val history = state?.history.orEmpty()
+        if (history.isNotEmpty()) {
+            item(key = "history_header") {
+                SearchSectionHeader(title = stringResource(R.string.search_history))
             }
-        } else {
+            items(
+                items = history,
+                key = { "history_${it.query}" },
+                contentType = { "history" },
+            ) { entry ->
+                SearchSimpleRow(
+                    text = entry.query,
+                    leadingIcon = R.drawable.history,
+                    onClick = { if (offlineMode) onFill(entry.query) else onSubmit(entry.query) },
+                    trailing = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RowGlyph(R.drawable.close) { onDeleteHistory(entry) }
+                            Spacer(modifier = Modifier.width(4.dp))
+                            RowGlyph(R.drawable.arrow_top_left) { onFill(entry.query) }
+                        }
+                    },
+                )
+            }
+        }
+        if (state != null && searchText.length >= 2) {
             if (state.suggestions.isNotEmpty()) {
                 item(key = "suggestion_header") {
                     SearchSectionHeader(title = stringResource(R.string.suggestions))
@@ -521,21 +523,20 @@ internal fun SearchActiveContent(
                 }
             }
 
-            if (state.suggestions.isEmpty() && state.items.isEmpty()) {
-                item(key = "suggest_loading") {
+            if (state.history.isEmpty() && state.suggestions.isEmpty() && state.items.isEmpty()) {
+                item(key = "suggest_status") {
                     Box(
                         modifier = Modifier.fillMaxWidth().height(180.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        // offline there's nothing on its way: the library just has no match
-                        if (offlineMode) {
+                        if (state.isLoading) {
+                            SearchLoadingDots()
+                        } else {
                             Text(
-                                text = stringResource(R.string.search_offline_no_matches),
+                                text = stringResource(if (offlineMode) R.string.search_offline_no_matches else R.string.search_no_results),
                                 color = SearchColors.Secondary,
                                 fontSize = 13.sp,
                             )
-                        } else {
-                            SearchLoadingDots()
                         }
                     }
                 }
